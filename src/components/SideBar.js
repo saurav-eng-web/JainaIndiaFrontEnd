@@ -294,6 +294,18 @@ export default function SideBar() {
       text: "Challan/Docket Overview",
       roles: ["SF/SSD"],
     },
+    {
+      href: "/zone/reverse-overview",
+      icon: "fa fa-truck",
+      text: "Challan/Docket Overview",
+      roles: ["ZONE"],
+    },
+    {
+      href: "/asm/reverse-overview",
+      icon: "fa fa-truck",
+      text: "Challan/Docket Overview",
+      roles: ["ASM"],
+    },
   ];
 
   const allowedBulkUsers = ["T284977"];

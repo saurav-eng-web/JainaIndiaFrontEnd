@@ -2,7 +2,7 @@
 
 import { Trash2, CheckCircle2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import { useSelector } from "react-redux";
 
@@ -22,8 +22,11 @@ import { uploadImage } from "@/utils/uploadImage";
 
 const MAX_IMAGES = 3;
 const MAX_IMAGE_SIZE_MB = 5;
-const MAX_VIDEOS = 1;
-const MAX_VIDEO_SIZE_MB = 30;
+// Multiple videos per part, same rules as the TD / DOA popup (DOATD.js):
+// 40MB combined is enforced in code, 30MB is shown to the user (the extra 10MB is a buffer).
+const MAX_TOTAL_VIDEO_SIZE_MB = 40;
+const DISPLAY_VIDEO_SIZE_MB = 30;
+const MAX_TOTAL_VIDEO_BYTES = MAX_TOTAL_VIDEO_SIZE_MB * 1024 * 1024;
 
 // ---- MOCK TICKET TABLE ----
 
@@ -46,7 +49,12 @@ export default function AddPartPending({ ticketNumber, onClose }) {
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [currentFileInfo, setCurrentFileInfo] = useState(null);
+  // Videos already uploaded, so a retry of Save does not upload them again
+  const uploadedVideosRef = useRef(new WeakSet());
   const router = useRouter();
+  const totalVideoBytes = videos.reduce((sum, file) => sum + (file.size || 0), 0);
+  const totalVideoSizeMB = (totalVideoBytes / (1024 * 1024)).toFixed(2);
+  const isOverVideoLimit = totalVideoBytes > MAX_TOTAL_VIDEO_BYTES;
   const activeUpload = isUploading
     ? {
         title: "Uploading Files",
@@ -200,25 +208,45 @@ export default function AddPartPending({ ticketNumber, onClose }) {
   };
 
   const handleVideoSelect = (e) => {
-    const file = e.target.files && e.target.files[0];
-    if (!file) return;
+    const incomingFiles = Array.from(e.target.files || []);
+    if (!incomingFiles.length) return;
 
-    if (!file.type.startsWith("video/")) {
-      toast.error("Please select a valid video file");
-      return;
+    const updatedFiles = [...videos];
+    const duplicateNames = [];
+
+    for (const file of incomingFiles) {
+      if (!file.type.startsWith("video/")) {
+        toast.error(`"${file.name}" is not a valid video file.`);
+        continue;
+      }
+
+      const alreadyExists = updatedFiles.some(
+        (existing) => existing.name === file.name && existing.size === file.size
+      );
+      if (alreadyExists) {
+        duplicateNames.push(file.name);
+      } else {
+        updatedFiles.push(file);
+      }
     }
 
-    if (videos.length + 1 > MAX_VIDEOS) {
-      toast.error(`Maximum ${MAX_VIDEOS} video allowed`);
-      return;
+    if (duplicateNames.length) {
+      toast.error(
+        duplicateNames.length === 1
+          ? `"${duplicateNames[0]}" is already selected. Duplicate video not added.`
+          : `These videos are already selected and were not added again: ${duplicateNames.join(", ")}`
+      );
     }
 
-    if (file.size > MAX_VIDEO_SIZE_MB * 1024 * 1024) {
-      toast.error(`Video must be less than ${MAX_VIDEO_SIZE_MB}MB`);
-      return;
+    const newTotalBytes = updatedFiles.reduce((sum, f) => sum + (f.size || 0), 0);
+    if (newTotalBytes > MAX_TOTAL_VIDEO_BYTES) {
+      const newTotalMB = (newTotalBytes / (1024 * 1024)).toFixed(2);
+      toast.error(
+        `Total video size exceeds ${DISPLAY_VIDEO_SIZE_MB}MB (${newTotalMB}MB selected). Please remove some videos.`
+      );
     }
 
-    setVideos([file]);
+    setVideos(updatedFiles);
   };
 
   const handleRemoveImage = (index) => {
@@ -245,6 +273,13 @@ export default function AddPartPending({ ticketNumber, onClose }) {
 
     if (showImageUpload && videos.length === 0) {
       toast.error("Please upload video!");
+      return;
+    }
+
+    if (showImageUpload && isOverVideoLimit) {
+      toast.error(
+        `Total video size cannot exceed ${DISPLAY_VIDEO_SIZE_MB}MB (Current: ${totalVideoSizeMB}MB). Please remove some videos.`
+      );
       return;
     }
 
@@ -372,7 +407,7 @@ export default function AddPartPending({ ticketNumber, onClose }) {
     try {
       const allFiles = grid.flatMap((item) => [
         ...(item.images || []),
-        ...(item.videos || []),
+        ...(item.videos || []).filter((video) => !uploadedVideosRef.current.has(video)),
       ]);
 
       if (allFiles.length === 0) return true;
@@ -389,6 +424,13 @@ export default function AddPartPending({ ticketNumber, onClose }) {
           setUploadProgress(percent);
           setCurrentFileInfo({ current, total });
         },
+      });
+
+      // Results are in the same order as allFiles: remember the videos that succeeded
+      (result.data || []).forEach((r, idx) => {
+        if (r.success && allFiles[idx]?.type.startsWith("video/")) {
+          uploadedVideosRef.current.add(allFiles[idx]);
+        }
       });
 
       if (!result.success) {
@@ -664,20 +706,25 @@ export default function AddPartPending({ ticketNumber, onClose }) {
                 <ImageUpload
                   label="Upload Video"
                   variant="box"
-                  multiple={false}
+                  multiple
                   accept="video/*"
                   onChange={handleVideoSelect}
-                  maxFileAllowed={MAX_VIDEOS}
-                  maxFileSize={MAX_VIDEO_SIZE_MB}
-                  disabled={isSubmitting || isUploading || videos.length >= MAX_VIDEOS}
+                  helperText={`Multiple videos allowed. Total combined size max ${DISPLAY_VIDEO_SIZE_MB}MB.`}
+                  disabled={isSubmitting || isUploading}
                 />
                 {videos.length > 0 && (
-                  <div>
+                  <div className="space-y-2">
                     <div className="text-xs font-semibold text-gray-700">
-                      Video ({videos.length}/{MAX_VIDEOS})
+                      Videos Selected: {videos.length}
                     </div>
+                    {isOverVideoLimit && (
+                      <div className="rounded-md border border-red-200 bg-red-50 p-2 text-xs font-medium text-red-700">
+                        Total video size exceeds {DISPLAY_VIDEO_SIZE_MB}MB (
+                        {totalVideoSizeMB}MB). Please remove some videos to proceed.
+                      </div>
+                    )}
                     <ImagePreview
-                      images={videos.map(() => ({ type: "video" }))}
+                      images={videos.map((file) => ({ type: "video", name: file.name }))}
                       onRemove={handleRemoveVideo}
                     />
                   </div>
@@ -691,7 +738,9 @@ export default function AddPartPending({ ticketNumber, onClose }) {
               images.length > 0 &&
               videos.length > 0 && (
                 <div className="mt-4 flex justify-end">
-                  <Button onClick={handleAddToGrid}>Add</Button>
+                  <Button onClick={handleAddToGrid} disabled={isOverVideoLimit}>
+                    Add
+                  </Button>
                 </div>
               )}
 
